@@ -1,0 +1,10 @@
+project_id = "sblgprahhhxsvsxumeeh"
+
+[functions.pakasir]
+verify_jwt = false
+
+[functions.send-stock-email]
+verify_jwt = false
+
+[functions.medanpedia]
+verify_jwt = false

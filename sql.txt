@@ -1,0 +1,416 @@
+-- ============================================
+-- KOBA ORDERKUOTA - COMPLETE DATABASE SCHEMA
+-- ============================================
+-- Jalankan script ini di Supabase SQL Editor
+-- ============================================
+
+-- ============================================
+-- 1. DROP EXISTING (OPTIONAL - HATI-HATI!)
+-- ============================================
+-- Uncomment jika ingin reset database
+-- DROP TABLE IF EXISTS order_items CASCADE;
+-- DROP TABLE IF EXISTS product_stocks CASCADE;
+-- DROP TABLE IF EXISTS orders CASCADE;
+-- DROP TABLE IF EXISTS products CASCADE;
+-- DROP TABLE IF EXISTS users CASCADE;
+-- DROP FUNCTION IF EXISTS get_order_stock_content CASCADE;
+-- DROP FUNCTION IF EXISTS get_product_stock_count CASCADE;
+
+-- ============================================
+-- 2. CREATE TABLES
+-- ============================================
+
+-- Table: users
+CREATE TABLE IF NOT EXISTS public.users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    email TEXT UNIQUE,
+    phone TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    is_admin BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Table: products
+CREATE TABLE IF NOT EXISTS public.products (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    description TEXT,
+    price NUMERIC NOT NULL CHECK (price >= 0),
+    image_url TEXT,
+    category TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Table: product_stocks
+CREATE TABLE IF NOT EXISTS public.product_stocks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    is_sold BOOLEAN DEFAULT FALSE,
+    sold_at TIMESTAMPTZ,
+    order_id UUID,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Table: orders
+CREATE TABLE IF NOT EXISTS public.orders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    total_amount NUMERIC NOT NULL CHECK (total_amount >= 0),
+    status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'completed', 'cancelled', 'expired')),
+    qr_link TEXT,
+    trx_id TEXT,
+    paid_at TIMESTAMPTZ,
+    is_guest BOOLEAN DEFAULT FALSE,
+    guest_id TEXT,
+    guest_email TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Table: order_items
+CREATE TABLE IF NOT EXISTS public.order_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+    product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+    product_stock_id UUID REFERENCES public.product_stocks(id) ON DELETE SET NULL,
+    price NUMERIC NOT NULL CHECK (price >= 0),
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Table: payment_gateway_settings
+CREATE TABLE IF NOT EXISTS public.payment_gateway_settings (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    gateway_name TEXT NOT NULL UNIQUE,
+    is_active BOOLEAN DEFAULT FALSE,
+    settings JSONB DEFAULT '{}',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Add foreign key for product_stocks.order_id after orders table exists
+ALTER TABLE public.product_stocks 
+ADD CONSTRAINT product_stocks_order_id_fkey 
+FOREIGN KEY (order_id) REFERENCES public.orders(id) ON DELETE SET NULL;
+
+-- ============================================
+-- 3. CREATE INDEXES
+-- ============================================
+
+-- Users indexes
+CREATE INDEX IF NOT EXISTS idx_users_email ON public.users(email);
+CREATE INDEX IF NOT EXISTS idx_users_phone ON public.users(phone);
+
+-- Products indexes
+CREATE INDEX IF NOT EXISTS idx_products_category ON public.products(category);
+CREATE INDEX IF NOT EXISTS idx_products_name ON public.products(name);
+
+-- Product stocks indexes
+CREATE INDEX IF NOT EXISTS idx_product_stocks_product_id ON public.product_stocks(product_id);
+CREATE INDEX IF NOT EXISTS idx_product_stocks_is_sold ON public.product_stocks(is_sold);
+CREATE INDEX IF NOT EXISTS idx_product_stocks_order_id ON public.product_stocks(order_id);
+
+-- Orders indexes
+CREATE INDEX IF NOT EXISTS idx_orders_user_id ON public.orders(user_id);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_guest_id ON public.orders(guest_id);
+CREATE INDEX IF NOT EXISTS idx_orders_guest_email ON public.orders(guest_email);
+CREATE INDEX IF NOT EXISTS idx_orders_trx_id ON public.orders(trx_id);
+
+-- Order items indexes
+CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON public.order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_order_items_product_id ON public.order_items(product_id);
+
+-- Payment gateway settings indexes
+CREATE INDEX IF NOT EXISTS idx_payment_gateway_settings_gateway_name ON public.payment_gateway_settings(gateway_name);
+CREATE INDEX IF NOT EXISTS idx_payment_gateway_settings_is_active ON public.payment_gateway_settings(is_active);
+
+-- ============================================
+-- 4. CREATE FUNCTIONS
+-- ============================================
+
+-- Function: Get product stock count (available stock)
+CREATE OR REPLACE FUNCTION public.get_product_stock_count(p_product_id UUID)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    stock_count INTEGER;
+BEGIN
+    SELECT COUNT(*)::INTEGER INTO stock_count
+    FROM public.product_stocks
+    WHERE product_id = p_product_id AND is_sold = FALSE;
+    
+    RETURN COALESCE(stock_count, 0);
+END;
+$$;
+
+-- Function: Get order stock content (untuk menampilkan detail pesanan)
+CREATE OR REPLACE FUNCTION public.get_order_stock_content(p_order_id UUID)
+RETURNS TABLE (
+    content TEXT,
+    price NUMERIC,
+    product_name TEXT
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    RETURN QUERY
+    SELECT 
+        ps.content,
+        oi.price,
+        p.name AS product_name
+    FROM public.order_items oi
+    JOIN public.product_stocks ps ON oi.product_stock_id = ps.id
+    JOIN public.products p ON oi.product_id = p.id
+    WHERE oi.order_id = p_order_id;
+END;
+$$;
+
+-- Function: Auto update updated_at timestamp
+CREATE OR REPLACE FUNCTION public.update_updated_at_column()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$;
+
+-- ============================================
+-- 5. CREATE TRIGGERS
+-- ============================================
+
+-- Trigger: Auto update products.updated_at
+DROP TRIGGER IF EXISTS trigger_products_updated_at ON public.products;
+CREATE TRIGGER trigger_products_updated_at
+    BEFORE UPDATE ON public.products
+    FOR EACH ROW
+    EXECUTE FUNCTION public.update_updated_at_column();
+
+-- Trigger: Auto update payment_gateway_settings.updated_at
+DROP TRIGGER IF EXISTS trigger_payment_gateway_updated_at ON public.payment_gateway_settings;
+CREATE TRIGGER trigger_payment_gateway_updated_at
+    BEFORE UPDATE ON public.payment_gateway_settings
+    FOR EACH ROW
+    EXECUTE FUNCTION public.update_updated_at_column();
+
+-- ============================================
+-- 6. ENABLE ROW LEVEL SECURITY (RLS)
+-- ============================================
+
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_stocks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payment_gateway_settings ENABLE ROW LEVEL SECURITY;
+
+-- ============================================
+-- 7. CREATE RLS POLICIES
+-- ============================================
+
+-- Drop existing policies first
+DROP POLICY IF EXISTS "Users can view their own data" ON public.users;
+DROP POLICY IF EXISTS "Users can update their own data" ON public.users;
+DROP POLICY IF EXISTS "Anyone can insert users" ON public.users;
+DROP POLICY IF EXISTS "Products are viewable by everyone" ON public.products;
+DROP POLICY IF EXISTS "Products are insertable by everyone" ON public.products;
+DROP POLICY IF EXISTS "Products are updatable by everyone" ON public.products;
+DROP POLICY IF EXISTS "Products are deletable by everyone" ON public.products;
+DROP POLICY IF EXISTS "Product stocks are viewable by everyone" ON public.product_stocks;
+DROP POLICY IF EXISTS "Product stocks are insertable by everyone" ON public.product_stocks;
+DROP POLICY IF EXISTS "Product stocks are updatable by everyone" ON public.product_stocks;
+DROP POLICY IF EXISTS "Product stocks are deletable by everyone" ON public.product_stocks;
+DROP POLICY IF EXISTS "Orders are viewable by everyone" ON public.orders;
+DROP POLICY IF EXISTS "Orders are insertable by everyone" ON public.orders;
+DROP POLICY IF EXISTS "Orders are updatable by everyone" ON public.orders;
+DROP POLICY IF EXISTS "Order items are viewable by everyone" ON public.order_items;
+DROP POLICY IF EXISTS "Order items are insertable by everyone" ON public.order_items;
+DROP POLICY IF EXISTS "Order items are updatable by everyone" ON public.order_items;
+DROP POLICY IF EXISTS "Payment gateway settings are viewable by everyone" ON public.payment_gateway_settings;
+DROP POLICY IF EXISTS "Payment gateway settings are insertable by everyone" ON public.payment_gateway_settings;
+DROP POLICY IF EXISTS "Payment gateway settings are updatable by everyone" ON public.payment_gateway_settings;
+
+-- USERS POLICIES
+-- Semua orang bisa melihat users (untuk login/register check)
+CREATE POLICY "Users are viewable by everyone"
+ON public.users FOR SELECT
+TO anon, authenticated
+USING (true);
+
+-- Semua orang bisa insert users (untuk register)
+CREATE POLICY "Users are insertable by everyone"
+ON public.users FOR INSERT
+TO anon, authenticated
+WITH CHECK (true);
+
+-- Semua orang bisa update users
+CREATE POLICY "Users are updatable by everyone"
+ON public.users FOR UPDATE
+TO anon, authenticated
+USING (true)
+WITH CHECK (true);
+
+-- PRODUCTS POLICIES
+-- Semua orang bisa melihat products
+CREATE POLICY "Products are viewable by everyone"
+ON public.products FOR SELECT
+TO anon, authenticated
+USING (true);
+
+-- Semua orang bisa insert products (admin check dilakukan di aplikasi)
+CREATE POLICY "Products are insertable by everyone"
+ON public.products FOR INSERT
+TO anon, authenticated
+WITH CHECK (true);
+
+-- Semua orang bisa update products
+CREATE POLICY "Products are updatable by everyone"
+ON public.products FOR UPDATE
+TO anon, authenticated
+USING (true)
+WITH CHECK (true);
+
+-- Semua orang bisa delete products
+CREATE POLICY "Products are deletable by everyone"
+ON public.products FOR DELETE
+TO anon, authenticated
+USING (true);
+
+-- PRODUCT_STOCKS POLICIES
+CREATE POLICY "Product stocks are viewable by everyone"
+ON public.product_stocks FOR SELECT
+TO anon, authenticated
+USING (true);
+
+CREATE POLICY "Product stocks are insertable by everyone"
+ON public.product_stocks FOR INSERT
+TO anon, authenticated
+WITH CHECK (true);
+
+CREATE POLICY "Product stocks are updatable by everyone"
+ON public.product_stocks FOR UPDATE
+TO anon, authenticated
+USING (true)
+WITH CHECK (true);
+
+CREATE POLICY "Product stocks are deletable by everyone"
+ON public.product_stocks FOR DELETE
+TO anon, authenticated
+USING (true);
+
+-- ORDERS POLICIES
+CREATE POLICY "Orders are viewable by everyone"
+ON public.orders FOR SELECT
+TO anon, authenticated
+USING (true);
+
+CREATE POLICY "Orders are insertable by everyone"
+ON public.orders FOR INSERT
+TO anon, authenticated
+WITH CHECK (true);
+
+CREATE POLICY "Orders are updatable by everyone"
+ON public.orders FOR UPDATE
+TO anon, authenticated
+USING (true)
+WITH CHECK (true);
+
+-- ORDER_ITEMS POLICIES
+CREATE POLICY "Order items are viewable by everyone"
+ON public.order_items FOR SELECT
+TO anon, authenticated
+USING (true);
+
+CREATE POLICY "Order items are insertable by everyone"
+ON public.order_items FOR INSERT
+TO anon, authenticated
+WITH CHECK (true);
+
+CREATE POLICY "Order items are updatable by everyone"
+ON public.order_items FOR UPDATE
+TO anon, authenticated
+USING (true)
+WITH CHECK (true);
+
+-- PAYMENT_GATEWAY_SETTINGS POLICIES
+CREATE POLICY "Payment gateway settings are viewable by everyone"
+ON public.payment_gateway_settings FOR SELECT
+TO anon, authenticated
+USING (true);
+
+CREATE POLICY "Payment gateway settings are insertable by everyone"
+ON public.payment_gateway_settings FOR INSERT
+TO anon, authenticated
+WITH CHECK (true);
+
+CREATE POLICY "Payment gateway settings are updatable by everyone"
+ON public.payment_gateway_settings FOR UPDATE
+TO anon, authenticated
+USING (true)
+WITH CHECK (true);
+
+-- ============================================
+-- 8. GRANT PERMISSIONS
+-- ============================================
+
+-- Grant usage on schema
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+
+-- Grant all on tables
+GRANT ALL ON public.users TO anon, authenticated;
+GRANT ALL ON public.products TO anon, authenticated;
+GRANT ALL ON public.product_stocks TO anon, authenticated;
+GRANT ALL ON public.orders TO anon, authenticated;
+GRANT ALL ON public.order_items TO anon, authenticated;
+GRANT ALL ON public.payment_gateway_settings TO anon, authenticated;
+
+-- Grant execute on functions
+GRANT EXECUTE ON FUNCTION public.get_product_stock_count(UUID) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_order_stock_content(UUID) TO anon, authenticated;
+
+-- ============================================
+-- 9. SAMPLE DATA (OPTIONAL)
+-- ============================================
+-- Uncomment jika ingin menambahkan data sample
+
+-- Insert admin user (password: admin123)
+-- INSERT INTO public.users (name, email, phone, password_hash, is_admin)
+-- VALUES ('Admin', 'admin@koba.com', '081234567890', 'hashed_password_here', true)
+-- ON CONFLICT (phone) DO NOTHING;
+
+-- Insert sample products
+-- INSERT INTO public.products (name, description, price, category, image_url)
+-- VALUES 
+--     ('Kuota XL 1GB', 'Kuota internet XL 1GB masa aktif 30 hari', 15000, 'kuota', 'https://example.com/xl.png'),
+--     ('Kuota Telkomsel 2GB', 'Kuota internet Telkomsel 2GB masa aktif 30 hari', 25000, 'kuota', 'https://example.com/telkomsel.png'),
+--     ('Kuota Indosat 5GB', 'Kuota internet Indosat 5GB masa aktif 30 hari', 50000, 'kuota', 'https://example.com/indosat.png')
+-- ON CONFLICT DO NOTHING;
+
+-- ============================================
+-- 10. VERIFICATION QUERIES
+-- ============================================
+-- Jalankan query ini untuk memverifikasi setup
+
+-- Check tables
+-- SELECT table_name FROM information_schema.tables WHERE table_schema = 'public';
+
+-- Check indexes
+-- SELECT indexname, tablename FROM pg_indexes WHERE schemaname = 'public';
+
+-- Check functions
+-- SELECT routine_name FROM information_schema.routines WHERE routine_schema = 'public';
+
+-- Check policies
+-- SELECT schemaname, tablename, policyname FROM pg_policies WHERE schemaname = 'public';
+
+-- ============================================
+-- SELESAI!
+-- ============================================

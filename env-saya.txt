@@ -1,0 +1,10 @@
+VITE_SUPABASE_PROJECT_ID="bwcyvjyjyieatirncppe"
+VITE_SUPABASE_PUBLISHABLE_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ3Y3l2anlqeWllYXRpcm5jcHBlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk4Mjk3MTYsImV4cCI6MjA4NTQwNTcxNn0.KRN3XuV-zsSBrLgrimCcE8QFIJMbiHEdh4boEiVPcBY"
+VITE_SUPABASE_URL="https://bwcyvjyjyieatirncppe.supabase.co"
+
+# Admin Credentials
+VITE_ADMIN_EMAIL="sosteams79@gmail.com"
+VITE_ADMIN_USERNAME="wistoreadmin"
+VITE_ADMIN_PASSWORD="wistoreadmin1"
+
+# pagi juga
